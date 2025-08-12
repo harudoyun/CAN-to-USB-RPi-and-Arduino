@@ -1,0 +1,71 @@
+import can, threading, time
+
+# ---- 설정 ----
+PORT = "/dev/ttyUSB0"     # 윈도우면 'COM3' 등
+BITRATE = 500000          # MCP2515와 동일
+OP_MODE = "normal"        # normal / loopback / silent / loopback_and_silent
+LED_CMD_ID = 0x101        # 아두이노가 듣는 명령 ID
+# 0xA0, [1/0], 0x00  → LED ON/OFF 명령이라고 가정
+# -----------------
+
+bus = can.interface.Bus(
+    interface="seeedstudio",
+    channel=PORT,
+    bitrate=BITRATE,
+    operation_mode=OP_MODE
+)
+
+running = True
+
+def rx_loop():
+    while running:
+        msg = bus.recv(timeout=0.5)
+        if msg:
+            ts = time.strftime("%H:%M:%S")
+            ide = "EXT" if msg.is_extended_id else "STD"
+            print(f"[{ts}] RX {ide} ID=0x{msg.arbitration_id:X} DLC={msg.dlc} DATA={msg.data.hex()}")
+
+threading.Thread(target=rx_loop, daemon=True).start()
+
+def send_led(on: bool):
+    data = bytes([0xA0, 0x01 if on else 0x00, 0x00])
+    msg = can.Message(arbitration_id=LED_CMD_ID, is_extended_id=False, data=data)
+    bus.send(msg)
+    print(f"TX LED {'ON' if on else 'OFF'}")
+
+print("CAN REPL 시작")
+print("- 명령: on | off | send <hex_id> <data...> | quit")
+print(f"- Port={PORT}, Bitrate={BITRATE}, Mode={OP_MODE}")
+
+try:
+    while True:
+        line = input("> ").strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low in ("q", "quit", "exit"):
+            break
+        elif low == "on":
+            send_led(True)
+        elif low == "off":
+            send_led(False)
+        elif low.startswith("send "):
+            try:
+                parts = line.split()
+                if len(parts) < 3:
+                    print("사용법: send <hex_id> <data...>  예) send 0x101 A0 01 00")
+                    continue
+                arb_id = int(parts[1], 16)
+                data = bytes(int(x, 16) for x in parts[2:])
+                msg = can.Message(arbitration_id=arb_id, is_extended_id=(arb_id > 0x7FF), data=data)
+                bus.send(msg)
+                print("TX OK")
+            except Exception as e:
+                print(f"TX 에러: {e}")
+        else:
+            print("모르는 명령. on | off | send ... | quit")
+finally:
+    running = False
+    time.sleep(0.6)  # RX 루프 정리
+    bus.shutdown()
+    print("종료")
